@@ -1,0 +1,6 @@
+{
+  "name": "web-ois-api",
+  "dockerComposeFile": "../compose.yaml",
+  "service": "api",
+  "workspaceFolder": "/app"
+}
