@@ -93,3 +93,15 @@ class RegisterRequest(BaseModel):
 class LoginRequest(BaseModel):
     email: str = Field(examples=["new.student@tsu.ru"])
     password: str = Field(examples=["correct password"])
+
+
+class MyRegistration(BaseModel):
+    event_id: int
+    title: str
+    starts_at: AwareDatetime
+    room: str
+
+
+class PasswordChangeRequest(BaseModel):
+    old_password: str
+    new_password: str = Field(min_length=15, max_length=128)
