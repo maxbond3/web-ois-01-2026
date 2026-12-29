@@ -8,7 +8,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.db import SessionDep, violated_constraint
-from app.models import Club, Event, Room
+from app.models import Club, Event, Registration, Room
 from app.schemas import ErrorResponse, EventCreate, EventPage, EventRead, EventUpdate
 
 router = APIRouter(prefix="/api/events", tags=["Мероприятия"])
@@ -20,11 +20,43 @@ TOMSK = timezone(timedelta(hours=7))  # часовой пояс вуза: гра
 ACTIVE = ("pending", "published")     # статусы, при которых мероприятие держит аудиторию
 
 
+def active_registrations_subquery():
+    return (
+        select(
+            Registration.event_id.label("event_id"),
+            func.count(Registration.id).label("taken"),
+        )
+        .where(Registration.status == "active")
+        .group_by(Registration.event_id)
+        .subquery()
+    )
+
+
+def serialize_event_with_seats(event: Event, taken: int) -> EventRead:
+    fields = ("title", "description", "club_id", "room_id", "starts_at", "ends_at", "capacity")
+    data = {name: getattr(event, name) for name in fields}
+    return EventRead(id=event.id, free_seats=event.capacity - taken, **data)
+
+
 def get_event_or_404(session: Session, event_id: int) -> Event:
     event = session.get(Event, event_id)
     if event is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Мероприятие не найдено")
     return event
+
+
+def get_event_with_seats_or_404(session: Session, event_id: int) -> EventRead:
+    reg_counts = active_registrations_subquery()
+    stmt = (
+        select(Event, func.coalesce(reg_counts.c.taken, 0).label("taken"))
+        .outerjoin(reg_counts, reg_counts.c.event_id == Event.id)
+        .where(Event.id == event_id)
+    )
+    row = session.execute(stmt).first()
+    if row is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Мероприятие не найдено")
+    event, taken = row
+    return serialize_event_with_seats(event, taken)
 
 
 def check_business_rules(session: Session, data: dict, event_id: int | None = None) -> Club:
@@ -115,12 +147,11 @@ def create_event(payload: EventCreate, session: SessionDep):
     club = check_business_rules(session, data)
     if not club.organizers:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "У клуба нет организатора")
-    # Входа в систему пока нет: автором считаем первого организатора клуба.
-    # Когда появится вход, автором станет текущий пользователь.
     event = Event(**data, author=club.organizers[0])
     session.add(event)
     commit_or_409(session)
-    return event
+    session.refresh(event)
+    return serialize_event_with_seats(event, taken=0)
 
 
 @router.patch(
@@ -154,4 +185,75 @@ def update_event(event_id: int, payload: EventUpdate, session: SessionDep):
 )
 def delete_event(event_id: int, session: SessionDep):
     session.delete(get_event_or_404(session, event_id))
+    session.commit()
+
+
+@router.post(
+    "/{event_id}/registrations",
+    status_code=status.HTTP_201_CREATED,
+    responses={
+        404: {"model": ErrorResponse, "description": "Мероприятие или пользователь не найдены"},
+        409: {"model": ErrorResponse, "description": "Мест нет или студент уже записан"},
+    },
+    summary="Записаться на мероприятие",
+)
+def register_for_event(event_id: int, payload: RegistrationCreate, session: SessionDep):
+    """Записывает студента на опубликованное мероприятие с проверкой свободных мест."""
+    event = session.scalar(select(Event).where(Event.id == event_id).with_for_update())
+    if event is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Мероприятие не найдено")
+    if event.status != "published":
+        raise HTTPException(status.HTTP_409_CONFLICT, "Запись открыта только на опубликованные мероприятия")
+    if session.get(User, payload.user_id) is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Пользователь не найден")
+
+    taken = session.scalar(
+        select(func.count(Registration.id)).where(
+            Registration.event_id == event_id,
+            Registration.status == "active",
+        )
+    )
+    if taken >= event.capacity:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Свободных мест не осталось")
+
+    reg = Registration(event_id=event_id, user_id=payload.user_id)
+    session.add(reg)
+    try:
+        session.commit()
+    except IntegrityError as exc:
+        session.rollback()
+        if violated_constraint(exc) == "registrations_one_active":
+            raise HTTPException(status.HTTP_409_CONFLICT, "Вы уже записаны на это мероприятие") from exc
+        raise
+    return {"id": reg.id, "event_id": reg.event_id, "user_id": reg.user_id, "status": reg.status}
+
+
+@router.delete(
+    "/{event_id}/registrations/{user_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses={
+        404: {"model": ErrorResponse, "description": "Мероприятие или активная запись не найдены"},
+        409: {"model": ErrorResponse, "description": "Мероприятие уже началось (BR-5)"},
+    },
+    summary="Отменить запись на мероприятие",
+)
+def cancel_registration(event_id: int, user_id: int, session: SessionDep):
+    """Отменяет активную запись студента до начала мероприятия (BR-5), освобождая место."""
+    event = get_event_or_404(session, event_id)
+    reg = session.scalar(
+        select(Registration).where(
+            Registration.event_id == event_id,
+            Registration.user_id == user_id,
+            Registration.status == "active",
+        )
+    )
+    if reg is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Активная запись не найдена")
+
+    if event.starts_at <= datetime.now(timezone.utc):
+        raise HTTPException(
+            status.HTTP_409_CONFLICT, "Нельзя отменить запись: мероприятие уже началось"
+        )
+
+    reg.status = "cancelled"
     session.commit()
