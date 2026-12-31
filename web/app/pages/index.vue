@@ -11,7 +11,7 @@ const page = computed(() => Math.max(1, Number(route.query.page) || 1))
 
 const { data: clubs } = await useFetch<Club[]>('/api/clubs')
 
-const { data: afisha, error } = await useFetch<EventPage>('/api/events', {
+const { data: afisha, error, refresh } = await useFetch<EventPage>('/api/events', {
   query: { club_id: clubId, page, size: PAGE_SIZE },
 })
 
@@ -40,6 +40,18 @@ useSeoMeta({
   ogLocale: 'ru_RU',
   twitterCard: 'summary_large_image',
 })
+
+const liveStatuses = useLiveStatuses()
+watch(
+  liveStatuses,
+  (map) => {
+    if (Object.values(map).includes('published')) {
+      refresh()
+    }
+  },
+  { deep: true },
+)
+
 </script>
 
 <template>

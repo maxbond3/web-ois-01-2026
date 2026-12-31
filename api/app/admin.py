@@ -12,6 +12,7 @@ from starlette.responses import RedirectResponse
 from wtforms import SelectField
 
 from app.db import SessionLocal, engine
+from app.live import notify_seats
 from app.models import AuthSession, Club, Event, Registration, Room, User
 from app.security import SESSION_TTL, new_session_token, token_digest, verify_password
 
@@ -115,12 +116,22 @@ class EventAdmin(ModelView, model=Event):
                 event = session.get(Event, int(pk))
                 if event is not None and event.status == "pending":
                     event.status = new_status
+                    notify_seats(session, event.id, status=new_status)
                     audit_log.info(
                         "audit action=%s identity=event pk=%s user_id=%s",
                         new_status, pk, get_current_user_id(request),
                     )
             session.commit()
         return RedirectResponse(request.url_for("admin:list", identity=self.identity), status_code=302)
+
+    async def after_model_change(
+        self, data: dict, model: Event, is_created: bool, request: Request
+    ) -> None:
+        if is_created:
+            return
+        with SessionLocal() as session:
+            notify_seats(session, model.id, status=model.status)
+            session.commit()
 
     @action(name="publish", label="Опубликовать", confirmation_message="Опубликовать выбранные мероприятия?")
     async def publish(self, request: Request) -> RedirectResponse:

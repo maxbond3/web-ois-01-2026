@@ -7,27 +7,41 @@ const config = useRuntimeConfig()
 const { data: event, error, refresh } = await useFetch<EventItem>(() => `/api/events/${route.params.id}`)
 
 if (error.value) {
-  const notFound = error.value.status === 404 || error.value.status === 422
+  const code = error.value.statusCode ?? error.value.status
+  const notFound = code === 404 || code === 422
   throw createError({
-    status: notFound ? 404 : 502,
+    statusCode: notFound ? 404 : 502,
     statusText: notFound ? 'Not Found' : 'Bad Gateway',
     message: notFound ? 'Такого мероприятия нет' : 'Не удалось загрузить мероприятие',
     fatal: true,
   })
 }
 
-const STATUS: Record<string, string> = {
-  pending: 'На модерации',
-  rejected: 'Отклонено',
-  cancelled: 'Отменено',
-}
+const liveStatus = computed(() => (event.value ? useEventStatus(() => event.value!).value : 'published'))
+
+const viewers = ref<number | null>(null)
+let viewersSource: EventSource | null = null
+
+onMounted(() => {
+  const es = new EventSource(`/bff/live/events/${route.params.id}/viewers`)
+  viewersSource = es
+  es.addEventListener('viewers', (message) => {
+    const data = JSON.parse(message.data) as { event_id: number, viewers: number }
+    viewers.value = data.viewers
+  })
+})
+
+onBeforeUnmount(() => {
+  viewersSource?.close()
+  viewersSource = null
+})
 
 const when = computed(() =>
-    event.value ? `${formatDate(event.value.starts_at)}, ${formatTimeRange(event.value.starts_at, event.value.ends_at)}` : '',
+  event.value ? `${formatDate(event.value.starts_at)}, ${formatTimeRange(event.value.starts_at, event.value.ends_at)}` : '',
 )
 
 const description = computed(() =>
-    event.value ? `${when.value}, ${event.value.room.name}. ${event.value.description}` : '',
+  event.value ? `${when.value}, ${event.value.room.name}. ${event.value.description}` : '',
 )
 
 useSeoMeta({
@@ -59,10 +73,14 @@ useSeoMeta({
       <dd>{{ event.room?.name }}, {{ event.room?.building }}</dd>
       <dt>Места</dt>
       <dd><SeatsLabel :event="event" show-capacity /></dd>
+      <template v-if="viewers !== null">
+        <dt>Сейчас смотрят</dt>
+        <dd>{{ viewers }}</dd>
+      </template>
     </dl>
 
     <p class="event__description">{{ event.description }}</p>
 
-    <RegisterButton v-if="event.status === 'published'" :event="event" @changed="refresh()" />
+    <RegisterButton v-if="liveStatus === 'published'" :event="event" @changed="refresh()" />
   </article>
 </template>
