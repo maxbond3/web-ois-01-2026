@@ -3,17 +3,32 @@ import type { EventItem } from '~/types/api'
 
 const route = useRoute()
 const config = useRuntimeConfig()
+const user = useUser()
 
 const { data: event, error, refresh } = await useFetch<EventItem>(() => `/api/events/${route.params.id}`)
 
 if (error.value) {
-  const notFound = error.value.status === 404 || error.value.status === 422
+  const code = error.value.statusCode ?? error.value.status
+  const notFound = code === 404 || code === 422
   throw createError({
-    status: notFound ? 404 : 502,
-    statusText: notFound ? 'Not Found' : 'Bad Gateway',
+    statusCode: notFound ? 404 : 502,
+    statusMessage: notFound ? 'Not Found' : 'Bad Gateway',
     message: notFound ? 'Такого мероприятия нет' : 'Не удалось загрузить мероприятие',
     fatal: true,
   })
+}
+
+const canManage = computed(() => {
+  if (!user.value || !event.value) return false
+  if (user.value.role === 'admin') return true
+  return user.value.role === 'organizer' && user.value.clubs.some(c => c.id === event.value!.club_id)
+})
+
+const participantsRef = ref<{ refresh: () => Promise<void> } | null>(null)
+
+async function onRegistrationChanged() {
+  await refresh()
+  await participantsRef.value?.refresh()
 }
 
 const STATUS: Record<string, string> = {
@@ -23,11 +38,11 @@ const STATUS: Record<string, string> = {
 }
 
 const when = computed(() =>
-    event.value ? `${formatDate(event.value.starts_at)}, ${formatTimeRange(event.value.starts_at, event.value.ends_at)}` : '',
+  event.value ? `${formatDate(event.value.starts_at)}, ${formatTimeRange(event.value.starts_at, event.value.ends_at)}` : '',
 )
 
 const description = computed(() =>
-    event.value ? `${when.value}, ${event.value.room.name}. ${event.value.description}` : '',
+  event.value ? `${when.value}, ${event.value.room.name}. ${event.value.description}` : '',
 )
 
 useSeoMeta({
@@ -52,6 +67,10 @@ useSeoMeta({
     <p class="card__club">{{ event.club?.name }}</p>
     <h1>{{ event.title }}</h1>
 
+    <p v-if="canManage">
+      <NuxtLink :to="`/events/${event.id}/edit`" class="button button--ghost">Изменить</NuxtLink>
+    </p>
+
     <dl class="facts">
       <dt>Когда</dt>
       <dd>{{ when }}</dd>
@@ -65,6 +84,8 @@ useSeoMeta({
 
     <p class="event__description">{{ event.description }}</p>
 
-    <RegisterButton v-if="event.status === 'published'" :event="event" @changed="refresh()" />
+    <RegisterButton v-if="event.status === 'published'" :event="event" @changed="onRegistrationChanged()" />
+
+    <ParticipantsList v-if="canManage" ref="participantsRef" :event-id="event.id" />
   </article>
 </template>
