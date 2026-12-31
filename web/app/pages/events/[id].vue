@@ -7,14 +7,16 @@ const config = useRuntimeConfig()
 const { data: event, error } = await useFetch<EventItem>(() => `/api/events/${route.params.id}`)
 
 if (error.value) {
-  const notFound = error.value.status === 404 || error.value.status === 422
+  const code = error.value.statusCode ?? error.value.status
+  const notFound = code === 404 || code === 422
   throw createError({
-    status: notFound ? 404 : 502,
-    statusText: notFound ? 'Not Found' : 'Bad Gateway',
+    statusCode: notFound ? 404 : 502,
+    statusMessage: notFound ? 'Not Found' : 'Bad Gateway',
     message: notFound ? 'Такого мероприятия нет' : 'Не удалось загрузить мероприятие',
     fatal: true,
   })
 }
+
 
 const when = computed(() =>
   event.value ? `${formatDate(event.value.starts_at)}, ${formatTimeRange(event.value.starts_at, event.value.ends_at)}` : '',
