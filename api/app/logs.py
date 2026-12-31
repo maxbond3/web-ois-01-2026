@@ -88,5 +88,26 @@ class RequestLogMiddleware:
 
         try:
             await self.app(scope, receive, send_with_id)
+        except Exception:
+            access_log.exception(
+                "Необработанная ошибка: %s %s",
+                scope["method"],
+                scope["path"],
+                extra={
+                    "request_id": request_id,
+                    "method": scope["method"],
+                    "path": scope["path"],
+                    "status": 500,
+                },
+            )
+            body = json.dumps({"detail": "Внутренняя ошибка сервера"}, ensure_ascii=False).encode("utf-8")
+            await send_with_id(
+                {
+                    "type": "http.response.start",
+                    "status": 500,
+                    "headers": [(b"content-type", b"application/json; charset=utf-8")],
+                }
+            )
+            await send({"type": "http.response.body", "body": body})
         finally:
             request_id_var.reset(token)

@@ -15,6 +15,11 @@ dependencies = [
     "pydantic-settings==2.15.0",
 ]
 
+[project.optional-dependencies]
+test = [
+    "pytest-cov==6.1.1",
+]
+
 [dependency-groups]
 dev = [
     "pytest==9.1.1",
@@ -22,6 +27,9 @@ dev = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = [
+    "slow: медленные тесты (многопоточность, гонки за БД)",
+]
 
 [build-system]
 requires = ["setuptools>=68"]
